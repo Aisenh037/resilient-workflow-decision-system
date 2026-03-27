@@ -1,0 +1,210 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkflowState {
+  INIT
+  VALIDATION
+  RULE_EVALUATION
+  APPROVED
+  REJECTED
+  MANUAL_REVIEW
+  RETRY
+  FAILED
+}
+
+enum RuleType {
+  MANDATORY
+  THRESHOLD
+  CONDITIONAL
+}
+
+enum RuleOperator {
+  EQUALS
+  NOT_EQUALS
+  GREATER_THAN
+  LESS_THAN
+  GREATER_THAN_OR_EQUAL
+  LESS_THAN_OR_EQUAL
+  CONTAINS
+  IN
+}
+
+enum TransitionType {
+  AUTO
+  MANUAL
+}
+
+model Workflow {
+  id          String         @id @default(uuid())
+  name        String
+  description String?
+  version     Int            @default(1)
+  isActive    Boolean        @default(true)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  states      WorkflowStateModel[]
+  transitions Transition[]
+  rules       Rule[]
+  requests    Request[]
+}
+
+model WorkflowStateModel {
+  id          String       @id @default(uuid())
+  workflowId  String
+  name        WorkflowState
+  isFinal     Boolean      @default(false)
+  isError     Boolean      @default(false)
+  description String?
+  order       Int          @default(0)
+
+  workflow    Workflow     @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowId, name])
+  @@index([workflowId])
+}
+
+model Transition {
+  id            String          @id @default(uuid())
+  workflowId    String
+  fromState     WorkflowState
+  toState       WorkflowState
+  type          TransitionType  @default(AUTO)
+  condition     String?
+  description   String?
+
+  workflow      Workflow        @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+
+  @@unique([workflowId, fromState, toState])
+  @@index([workflowId])
+}
+
+model Rule {
+  id          String     @id @default(uuid())
+  workflowId  String
+  name        String
+  description String?
+  type        RuleType
+  field       String
+  operator    RuleOperator
+  value       Json
+  priority    Int        @default(0)
+  isActive    Boolean    @default(true)
+  externalService String?
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  workflow    Workflow   @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  executions  RuleExecutionLog[]
+
+  @@index([workflowId])
+  @@index([workflowId, isActive])
+}
+
+model Request {
+  id              String        @id @default(uuid())
+  requestId       String        @unique
+  workflowId      String
+  idempotencyKey  String?       @unique
+  inputData       Json
+  currentState    WorkflowState @default(INIT)
+  result          Json?
+  decisionReason  String?
+  retryCount      Int           @default(0)
+  maxRetries      Int           @default(3)
+  errorMessage    String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  completedAt     DateTime?
+
+  workflow        Workflow      @relation(fields: [workflowId], references: [id])
+  history         RequestStateHistory[]
+  ruleExecutions  RuleExecutionLog[]
+  auditLogs       AuditLog[]
+
+  @@index([workflowId])
+  @@index([currentState])
+  @@index([idempotencyKey])
+  @@index([createdAt])
+}
+
+model RequestStateHistory {
+  id          String        @id @default(uuid())
+  requestId   String
+  fromState   WorkflowState
+  toState     WorkflowState
+  reason      String?
+  metadata    Json?
+  timestamp   DateTime      @default(now())
+
+  request     Request       @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId])
+  @@index([timestamp])
+}
+
+model RuleExecutionLog {
+  id          String    @id @default(uuid())
+  requestId   String
+  ruleId      String
+  passed      Boolean
+  inputValue  Json?
+  outputValue Json?
+  reason      String?
+  executedAt  DateTime  @default(now())
+
+  request     Request   @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  rule        Rule      @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+
+  @@index([requestId])
+  @@index([ruleId])
+  @@index([executedAt])
+}
+
+model AuditLog {
+  id          String    @id @default(uuid())
+  requestId   String
+  action      String
+  entityType  String
+  entityId    String?
+  previousValue Json?
+  newValue    Json?
+  description String?
+  timestamp   DateTime  @default(now())
+
+  request     Request   @relation(fields: [requestId], references: [id], onDelete: Cascade)
+
+  @@index([requestId])
+  @@index([timestamp])
+  @@index([action])
+}
+
+model IdempotencyKey {
+  id              String    @id @default(uuid())
+  key             String    @unique
+  requestId       String    @unique
+  responseStatus  Int
+  responseBody    Json
+  createdAt       DateTime  @default(now())
+  expiresAt       DateTime
+
+  @@index([key])
+  @@index([expiresAt])
+}
+
+model ExternalServiceConfig {
+  id              String    @id @default(uuid())
+  name            String    @unique
+  baseUrl         String
+  timeoutMs       Int       @default(5000)
+  isEnabled       Boolean   @default(true)
+  circuitBreakerThreshold Int @default(5)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+}
